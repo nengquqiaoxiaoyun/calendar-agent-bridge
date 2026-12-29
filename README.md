@@ -1,46 +1,90 @@
 # Dayfolio Agent Bridge
 
-**把准备工作写进日历，到点再看答案。**
+**在日历里写一句任务，让 Codex 到点准备材料，再把答案写回同一条日程。**
 
-A local Windows scheduler for Dayfolio. Mark an entry, let Codex prepare a short briefing, and read it in the same note.
+Dayfolio 是一款 Windows 桌面日历。左页是月历，右页是选中日程的 Markdown 手记。比如，你可以在周四的格子里建一条「产品讨论」，再在右页写下要讨论的问题。日程和手记保存在本机。
 
-明早十点要讨论产品，今天想到的三个问题却散在几个对话里。打开 Dayfolio，在明天的日程正文写下：
+这个仓库开源的是连接日历和 Codex 的后台程序 **Bridge**。Dayfolio 桌面应用单独开发，源码尚未公开，本仓库不含安装包。**没有 Dayfolio 也能跑完整演示**，程序会创建一个只含两条虚构日程的本地数据库。
+
+Dayfolio is a Windows calendar with a Markdown notebook for each event. This repo contains the scheduler and a standalone sample calendar. You can try it without the desktop app.
+
+## 它能帮我做什么？
+
+假设你明天 10 点开会。今天就可以在明天的日程正文里写好任务：
 
 ```text
 @codex 09:30
 
-十点讨论错题复习工具。家长要把错题印在纸上，孩子每天只有 15 分钟。
-请比较手工选题和自动选题，给出三个现场能验证的问题。
+十点要讨论错题复习工具。家长要把错题印在纸上，孩子每天只有 15 分钟。
+请列出三个适合在现场问家长的问题。
 ```
 
-09:30 是**开始准备**的时间。电脑已登录、任务到期后，Bridge 调用本机 Codex CLI，再把回答作为文本块追加到这条日程。保留原文和完成状态。Windows 尝试发出桌面通知，实际显示取决于系统设置。切回 Dayfolio 或结束编辑后查看。
+09:30 是**开始准备的时间**。电脑开着、用户已登录时，Bridge 会在到点后调用 Codex，把回答追加在原文下方。你打开日程，就能看到类似这样的内容：
 
-## 先跑一次
+> **Dayfolio Agent · 09:31**
+>
+> 1. 上次打印练习卷时，从挑题到拿到纸质版花了多久？
+> 2. 如果孩子今天只有 15 分钟，您会优先挑哪些题？为什么？
+> 3. 如果系统自动选了五道题，您会换掉哪一道？
 
-需要 Windows、桌面版 Python 3.7+（建议使用受支持的新版，含 pythonw.exe）、已登录的原生 Codex CLI。实测版本为 Windows PowerShell 环境、Python 3.7.7 和 codex-cli 0.180.0-alpha.5.1。仅使用 Python 标准库。演示不需要 Dayfolio 安装包。
+原文和完成状态保持不变。没有标记的日程会跳过。回答只依据这条日程提供的材料生成，不会自动读取聊天历史或联网查资料。
+
+## 没有 Dayfolio，怎么试？
+
+| 你手头有什么 | 可以体验什么 |
+|---|---|
+| Windows 和 Python | 创建样例日历，查看哪条日程会触发，不需要 Codex 账号 |
+| 再加上已登录的 Codex CLI | 生成真实答案，并从样例日历读回结果 |
+| 已经在用 Dayfolio 桌面版 | [开启每分钟自动检查](#接入-dayfolio)，在日历里收取结果 |
+
+### 第一步：只看识别结果，免费且离线
+
+用 Git 下载项目，或从 GitHub 页面选择 **Code → Download ZIP**，解压后在项目目录打开 PowerShell。使用 Python 3.7+，推荐仍受支持的版本，无需安装第三方 Python 包。
 
 ```powershell
 git clone https://github.com/nengquqiaoxiaoyun/dayfolio-agent-bridge.git
 cd dayfolio-agent-bridge
-codex login status
-python -I -X utf8 bridge.py --demo .local/first --run
-python -I bridge.py --db .local/first/calendar.sqlite3 --status
-python -I -X utf8 -c "import sqlite3; print(sqlite3.connect('file:.local/first/calendar.sqlite3?mode=ro',uri=True).execute('select notes from entries order by position').fetchone()[0])"
-python -I bridge.py --db .local/first/calendar.sqlite3 --run
 ```
 
-首次会**真实调用模型并消耗账号额度**。预期依次看到 `delivered`、时间和状态、含三条问题的中文回写、`idle`。演示目录必须不存在，重复演示请换目录。只体验解析时去掉第一条 Python 命令的 `--run`。如提示 CLI 不兼容，检查 `codex exec --help` 和 `codex features list`，不要关闭沙箱。
+如果已经解压 ZIP，跳过上面两行，直接运行：
+
+```powershell
+python -I -X utf8 bridge.py --demo .local/first
+```
+
+命令会新建一条带任务的「开源项目第一次讨论」和一条「普通日程」。看到一行类似 `09:30 due 102335530f` 和 `preview`，代表只有第一条被识别为到期任务。时间和编号每次不同。此时没有安装后台任务，也没有调用模型。
+
+演示目录必须是新目录。如果已创建，直接继续第二步，或把命令中的 `.local/first` 统一换成新路径。
+
+### 第二步：让 Codex 真正执行一次
+
+这一步需要已登录的原生 Codex CLI，会把样例任务发给模型并消耗账号额度。你可以在同一个 PowerShell 窗口里继续：
+
+```powershell
+codex login status
+$db = '.local/first/calendar.sqlite3'
+python -I bridge.py --db $db --run
+python -I bridge.py --db $db --status
+```
+
+看到 `delivered` 后，用下面这条命令只读查看两条日程。第一条应该多出三条讨论问题，第二条仍保留原文。
+
+```powershell
+python -I -X utf8 -c "import sqlite3; db=sqlite3.connect('file:.local/first/calendar.sqlite3?mode=ro',uri=True); [print(title, notes, sep=chr(10)) for title,notes in db.execute('select title,notes from entries order by position')]"
+```
+
+再运行一次 `python -I bridge.py --db $db --run`，预期返回 `idle`，不会重复调用。想体验 Windows 到点自动执行，可选用 `.\install.ps1 -Demo -Enable`，它会另建一份样例，约 20 秒后自动调用一次 Codex。
+
+实测环境为 Windows、Python 3.7.7 和 codex-cli 0.180.0-alpha.5.1。如提示 CLI 不兼容，检查 `codex exec --help` 和 `codex features list`，不要关闭沙箱。
 
 ## 接入 Dayfolio
 
-只连接自己管理的本地 **Dayfolio SQLite v5** 日历。先备份。网页预览、Google Calendar、共享订阅和 MCP 暂未接入。Dayfolio 应用独立提供，本仓库包含可运行的样例日历。
+以下步骤只适用于已经安装 Dayfolio 桌面版的用户。Bridge 直接读写本机 SQLite v5 日历，启用前先备份。Google Calendar、Outlook、网页预览和共享订阅暂不支持。要适配其他日历，可从[日历读写约定](docs/requirements.md#对接约定)和 [calendar_store.py](calendar_store.py) 开始。
 
 ```powershell
 # 只预览时间和任务指纹，不发送、不修改日程
 .\install.ps1
-# 可选：一次性演示计划任务，20 秒后在独立目录调用 Codex
-.\install.ps1 -Demo -Enable
-# 真实日历，明确开启
+# 确认要连接真实日历后再执行
 .\install.ps1 -Enable
 ```
 
