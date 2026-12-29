@@ -23,7 +23,7 @@ def prepare(prompt, timeout, executable=None):
         "Use only the supplied task. No tools, commands, external actions or links. "
         "Do not claim to have accessed other records. Mark unknowns explicitly.\n\n"
     )
-    with tempfile.TemporaryDirectory(prefix="dayfolio-run-") as folder:
+    with tempfile.TemporaryDirectory(prefix="calendar-run-") as folder:
         output = Path(folder) / "answer.txt"
         command.extend(["-o", str(output), "-"])
         run = subprocess.run(

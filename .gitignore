@@ -10,3 +10,14 @@ __pycache__/
 *.old
 *.bridge/
 *.zip
+
+.venv/
+.calendar-agent/
+answers/
+calendar.json
+credentials*.json
+client_secret*.json
+token*.json
+worker.lock
+
+pending.json

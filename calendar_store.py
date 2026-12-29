@@ -1,12 +1,10 @@
 """Dayfolio v5 adapter. No migration or creation on an existing calendar."""
 from datetime import datetime, timezone
-import hashlib
-import json
 import re
 import sqlite3
 import uuid
 
-HEADER = re.compile(r"@codex ([01]\d|2[0-3]):([0-5]\d)", re.ASCII)
+
 MARKER = "## Dayfolio Agent · "
 COLUMNS = "id, day, title, notes, completed, updated_at"
 
@@ -52,39 +50,6 @@ def connect(path, writable=False):
     except Exception:
         db.close()
         raise
-
-
-def key(row):
-    # Changing a color or completing and reopening a task is not a new request
-    data = json.dumps([row[name] for name in ("id", "day", "title", "notes")], ensure_ascii=False)
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
-
-
-def candidates(db):
-    today = datetime.now().date().isoformat()
-    rows = db.execute("SELECT " + COLUMNS + " FROM entries WHERE day=? AND completed=0 "
-                      "AND substr(notes,1,7)='@codex ' ORDER BY position", (today,))
-    for row in rows:
-        header, _, body = row["notes"].partition("\n")
-        match = HEADER.fullmatch(header.rstrip("\r"))
-        if not match or not body.strip() or MARKER in body or len(row["notes"]) > 8000:
-            continue
-        yield header[7:12], row
-
-
-def due(row, clock):
-    now = datetime.now()
-    return row["day"] == now.date().isoformat() and clock <= now.strftime("%H:%M")
-
-
-def recently_edited(row):
-    if not row["updated_at"]:
-        return False
-    try:
-        stamp = datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00"))
-    except ValueError:
-        return True
-    return (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds() < 60
 
 
 def current(db, row):
