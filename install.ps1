@@ -5,12 +5,16 @@ param(
     [string]$GoogleProfile,
     [string]$PythonPath = 'python.exe',
     [string]$CodexPath,
+    [guid]$WorkThread = [guid]::Empty,
     [switch]$Demo,
     [switch]$Enable
 )
 $ErrorActionPreference = 'Stop'
 if (@(@($Database,$Folder,$GoogleProfile,$Demo) | Where-Object { $_ }).Count -ne 1) {
     throw 'Choose one of -Folder, -GoogleProfile, -Database or -Demo'
+}
+if ($WorkThread -ne [guid]::Empty -and $Folder) {
+    throw 'WorkThread requires GoogleProfile, Database or Demo'
 }
 $option = '--db'
 $name = 'Dayfolio-Agent-Bridge' # Preserve existing SQLite installations
@@ -31,6 +35,18 @@ $python = Get-Command $PythonPath -CommandType Application | Select-Object -Firs
 $pythonw = Join-Path (Split-Path $python.Source) 'pythonw.exe'
 if (!(Test-Path -LiteralPath $pythonw) -or $python.Source -like '*\WindowsApps\python.exe') {
     throw 'A desktop Python installation with pythonw.exe is required'
+}
+# Some virtual environments use a console shim even for pythonw.exe.
+$reader = [IO.BinaryReader]::new([IO.File]::OpenRead($pythonw))
+try {
+    $reader.BaseStream.Position = 60
+    $header = $reader.ReadInt32()
+    $reader.BaseStream.Position = $header + 92
+    if ($reader.ReadUInt16() -ne 2) {
+        throw 'Console launcher detected. Create the environment with python -m venv.'
+    }
+} finally {
+    $reader.Dispose()
 }
 if (!$CodexPath) {
     $CodexPath = (Get-Command codex.exe -CommandType Application | Select-Object -First 1).Source
@@ -53,6 +69,9 @@ if (!$Enable) {
 $scriptFile = Join-Path $root 'bridge.py'
 $prefix = '-I "' + $scriptFile + '" ' + $option + ' "'
 $flags = $prefix + $target + '" --run --background --codex "' + $CodexPath + '"'
+if ($WorkThread -ne [guid]::Empty) {
+    $flags += ' --work ' + $WorkThread.ToString()
+}
 $existing = Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Actions.Count -ne 1 -or !$existing.Actions[0].Arguments.StartsWith($prefix) -or
@@ -60,7 +79,7 @@ if ($existing) {
     if ($existing.State -eq 'Running') {throw 'Task busy, retry after completion'}
 }
 [void][IO.Directory]::CreateDirectory($root)
-foreach ($file in 'bridge.py','calendar_store.py','runner.py','providers.py','google_calendar.py','notify.ps1') {
+foreach ($file in 'bridge.py','calendar_store.py','runner.py','providers.py','google_calendar.py','desktop.py','notify.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root -Force
 }
 if (!$GoogleProfile -and !$Demo -and (!$existing -or !$existing.Actions[0].Arguments.StartsWith($prefix + $target + '"'))) {

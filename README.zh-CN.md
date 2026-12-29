@@ -10,7 +10,7 @@
 请准备五个开放式问题，每题附一个追问。
 ~~~
 
-9 点半，Windows 电脑上的程序会把日期、标题和任务正文交给已登录的 Codex CLI，答案会追加到原活动说明下方。你也可以安排会议议程、出差清单或学习练习。请把必要资料写进正文，这个流程关闭了网页搜索、命令执行和外部应用。
+9 点半，Windows 电脑上的程序会把日期、标题和任务正文交给已登录的 Codex CLI，答案会追加到原活动说明下方。你也可以安排会议议程、出差清单或学习练习。请把必要资料写进正文，默认 CLI 模式关闭了网页搜索、命令执行和外部应用。想在同一个对话里跟进进度，见下方的桌面端接入说明。
 
 | 来源 | 如何指定时间 | 去哪里看答案 |
 | --- | --- | --- |
@@ -61,9 +61,38 @@ $profileDir = "$env:LOCALAPPDATA\CalendarAgentProfiles\Google"
 
 [测试模式](https://support.google.com/cloud/answer/15549945?hl=zh-Hans)下授权可能在七天后失效。用同一账号、同一配置目录重新运行授权命令即可重连。如果创建日历时报 API 未启用，请在客户端所属项目启用该服务，生效后重试同一命令。
 
+## 在 Codex 桌面端查看任务（可选）
+
+默认模式每次启动一个独立的临时 CLI 会话。想让任务都出现在同一个 Work，可先在 Codex 桌面端新建专用的 **Calendar Agent** 对话，发条消息完成初始化。保持桌面端打开，使用同一台电脑和同一登录账号。复制会话链接中的 UUID，不能用显示名称替代。CLI 需支持 `codex queue --help` 和本地服务的 `thread/turns/list` 接口。
+
+完成 Google 配置后，先运行一条到期任务。最后一行会将同一个 Work 用于每分钟的后台检查。
+
+~~~powershell
+$work = Read-Host "Calendar Agent thread UUID"
+& $py -I bridge.py --google $profileDir --work $work --run
+.\install.ps1 -GoogleProfile $profileDir -PythonPath $py -WorkThread $work -Enable
+~~~
+
+兼容的 SQLite 日历可以使用 `--db 路径 --work UUID --run`，或通过 `.\install.ps1 -Database 路径 -WorkThread $work -Enable` 安装。Markdown 沿用默认 CLI 模式。要恢复原模式，先等在途任务完成，再去掉 `-WorkThread` 重新安装。
+
+状态显示在日历标题开头。运行较快时，中间状态可能一闪而过。
+
+| 标题前缀 | 含义 |
+| --- | --- |
+| ⏳ 等待执行 | 今天的任务尚未到点，或正在等待会话空闲 |
+| 📬 已投递 | 本机队列已接收消息 |
+| 🟢 执行中 | 该任务对应的对话回合已开始 |
+| ✅ 已完成 | 最终答案已写回原正文 |
+| ❌ 执行失败 | 请先查看 Work 和日志，再决定是否修改指令重试 |
+| ⚠️ 待核对 | 无法确认投递或完成情况，先查看 Work，避免重复执行 |
+
+**隐私与权限**　Work 会保留历史，使用桌面会话本身的权限。默认 CLI 的沙箱设置不约束这个会话。请使用权限受限的专用 Work 和可信的私人日历。投递时任务文本会作为本机命令行参数传递，进程监控工具可能看见，请勿包含密钥。同一 UUID 的多个来源共享上下文。
+
+程序只处理当天的任务，用唯一编号在最近 12 轮对话中匹配结果。请避免在专用 Work 中穿插无关对话。如果 15 分钟仍未确认开工或完成，请手动检查 Work。已经入队的消息可能稍后才会运行，程序不会自动重发。编辑或删除日程无法撤回已经投递的消息。
+
 ## 在 Windows 每分钟自动检查
 
-按来源选择下面的一条命令。去掉 `-Enable` 可以只预览。安装脚本复制程序并为当前登录用户注册计划任务。请保留 Python 环境和 Codex 路径，程序升级后重新安装。
+默认 CLI 模式按来源选择下面的一条命令。桌面模式请用上一节带 `-WorkThread` 的安装命令。去掉 `-Enable` 可以只预览。安装脚本复制程序并为当前登录用户注册计划任务。请保留 Python 环境和 Codex 路径，程序升级后重新安装。
 
 ~~~powershell
 .\install.ps1 -GoogleProfile $profileDir -PythonPath $py -Enable

@@ -14,7 +14,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from requests import RequestException
 
-from providers import CalendarProvider, MARKER, parse
+from providers import CalendarProvider, MARKER, parse, split_title, labeled
 
 API = "https://www.googleapis.com/calendar/v3/calendars"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -158,7 +158,8 @@ class GoogleCalendar(CalendarProvider):
         clock = parse(notes)
         if not clock:
             return None
-        return clock, dict(id=event["id"], day=day, notes=notes, title=event.get("summary", ""),
+        label, title = split_title(event.get("summary", ""))
+        return clock, dict(id=event["id"], day=day, notes=notes, title=title, label=label,
                            updated_at=event["updated"], etag=event["etag"], raw=raw)
 
     def candidates(self, baseline=False):
@@ -182,10 +183,24 @@ class GoogleCalendar(CalendarProvider):
         fresh = self.decode(request(self.session, "GET", self.event_url(row)))
         return bool(fresh and fresh[1] == row)
 
+    def progress(self, row, status):
+        if row["label"] == status:
+            return True
+        result = request(self.session, "PATCH", self.event_url(row),
+                         headers={"If-Match": row["etag"]}, json={"summary": labeled(row, status)})
+        fresh = self.decode(result)
+        if not fresh or fresh[1]["label"] != status:
+            return False
+        row.update(fresh[1])
+        return True
+
     def deliver(self, row, answer):
         header = MARKER + datetime.now(self.zone).strftime("%Y-%m-%d %H:%M")
         text = html.escape(answer).replace("\n", "<br>")
         description = row["raw"] + "<br><br>" + header + "<br>" + text
+        body = {"description": description}
+        if row["label"]:
+            body["summary"] = labeled(row, "delivered")
         result = request(self.session, "PATCH", self.event_url(row),
-                         headers={"If-Match": row["etag"]}, json={"description": description})
+                         headers={"If-Match": row["etag"]}, json=body)
         return result is not None

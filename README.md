@@ -10,7 +10,7 @@ We're interviewing teachers about paper worksheets.
 Draft five open questions and one follow-up for each.
 ~~~
 
-At 9:30 your Windows PC can send the date, title and instructions to the signed-in Codex CLI. The answer appears below the original description. You can also use it for checklists, agendas and study prompts. Supply the context in the note. The agent has no web search, shell or connected apps in this workflow.
+At 9:30 your Windows PC can send the date, title and instructions to the signed-in Codex CLI. The answer appears below the original description. You can also use it for checklists, agendas and study prompts. Supply the context in the note. The default CLI runner disables web search, shell and connected apps. To follow progress in one conversation, see [Codex Desktop](#follow-tasks-in-codex-desktop-optional).
 
 | Source | How to schedule | Where to find the answer |
 | --- | --- | --- |
@@ -61,9 +61,38 @@ Create a timed event today in **AI Tasks** with no guests. Put the example above
 
 If access expires, repeat setup with the same profile and account to reconnect. [Testing mode](https://support.google.com/cloud/answer/15549945) can expire authorization after seven days. If an API request returns 403, check API enablement in the client’s project.
 
+## Follow tasks in Codex Desktop (optional)
+
+The default runner uses an isolated, temporary Codex CLI session. For a visible conversation, open a dedicated **Calendar Agent** thread in Codex Desktop and send a short greeting. Keep Desktop open on the same PC and account. Use the UUID of that thread, not its display name. You can copy the thread link and use just its UUID. Check that your CLI supports `codex queue --help` and the app server's `thread/turns/list` method.
+
+After Google setup, run one due task and optionally install the minute worker with the same UUID.
+
+~~~powershell
+$work = Read-Host "Calendar Agent thread UUID"
+& $py -I bridge.py --google $profileDir --work $work --run
+.\install.ps1 -GoogleProfile $profileDir -PythonPath $py -WorkThread $work -Enable
+~~~
+
+For a compatible SQLite calendar use `--db PATH --work UUID --run` or `.\install.ps1 -Database PATH -WorkThread $work -Enable`. Markdown uses the default CLI runner. Reinstall without `-WorkThread` to switch back after pending jobs finish.
+
+The calendar title shows progress. A quick run may skip a visible intermediate state.
+
+| Title prefix | Meaning |
+| --- | --- |
+| ⏳ 等待执行 | Today's task is waiting for its time or a free thread |
+| 📬 已投递 | The local queue accepted the message |
+| 🟢 执行中 | The matching turn started |
+| ✅ 已完成 | The final answer is in the original note |
+| ❌ 执行失败 | Inspect the thread and logs before changing the instruction |
+| ⚠️ 待核对 | Delivery or completion could not be confirmed. Check the Work before retrying |
+
+**Privacy and permissions.** A Work keeps its conversation history and uses its own Desktop permissions. The CLI sandbox settings above do not restrict that thread. Use a dedicated low-permission Work and trusted, private calendars only. The local queue receives the prompt as a command argument, which can be visible to process monitors. Do not include secrets. Sources sharing a UUID share context.
+
+The worker checks today's tasks and matches a unique request against the latest 12 turns. Keep unrelated messages out of this thread. If the queue is not consumed or a turn stays unfinished for 15 minutes, check the Work manually. A queued message might still run later. The bridge never resubmits it automatically. Editing or deleting a calendar item cannot cancel a message already sent.
+
 ## Run every minute on Windows
 
-Choose **one** command for your source. Omit `-Enable` to preview. The installer copies the worker and registers a task for your logged-in account. Keep Python and Codex installed at the same paths. Repeat installation after upgrades.
+For the default CLI runner, choose **one** command for your source. For Desktop, use the command above with `-WorkThread`. Omit `-Enable` to preview. The installer copies the worker and registers a task for your logged-in account. Keep Python and Codex installed at the same paths. Repeat installation after upgrades.
 
 ~~~powershell
 .\install.ps1 -GoogleProfile $profileDir -PythonPath $py -Enable

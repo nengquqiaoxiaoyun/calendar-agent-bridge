@@ -57,18 +57,24 @@ def current(db, row):
     return fresh is not None and tuple(fresh) == tuple(row)
 
 
-def deliver(db, row, answer):
+def update(db, row, title, answer=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         if not current(db, row):
             return False
         now = datetime.now(timezone.utc)
-        header = MARKER + now.astimezone().strftime("%Y-%m-%d %H:%M")
-        # Keep generated Markdown, links and HTML inside a literal code block
-        fence = max(["~~~"] + re.findall(r"~+", answer), key=len) + "~"
-        text = "\n\n{}\n\n{}text\n{}\n{}".format(header, fence, answer, fence)
-        db.execute("UPDATE entries SET notes=notes||?, updated_at=? WHERE id=?",
-                   (text, now.isoformat(timespec="milliseconds").replace("+00:00", "Z"), row["id"]))
+        text = ""
+        if answer is not None:
+            header = MARKER + now.astimezone().strftime("%Y-%m-%d %H:%M")
+            # Keep generated Markdown, links and HTML inside a literal code block
+            fence = max(["~~~"] + re.findall(r"~+", answer), key=len) + "~"
+            text = "\n\n{}\n\n{}text\n{}\n{}".format(header, fence, answer, fence)
+        db.execute("UPDATE entries SET title=?, notes=notes||?, updated_at=? WHERE id=?",
+                   (title, text, now.isoformat(timespec="milliseconds").replace("+00:00", "Z"), row["id"]))
         if db.execute("UPDATE calendar_state SET revision=revision+1 WHERE singleton=1").rowcount != 1:
             raise ValueError("missing calendar revision")
-        return True
+        return db.execute("SELECT " + COLUMNS + " FROM entries WHERE id=?", (row["id"],)).fetchone()
+
+
+def deliver(db, row, answer):
+    return bool(update(db, row, row["title"], answer))

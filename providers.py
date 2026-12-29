@@ -14,6 +14,22 @@ HEADER = re.compile(r"@codex ([01]\d|2[0-3]):([0-5]\d)", re.ASCII)
 MARKER = "## Calendar Agent · "
 
 
+LABELS = dict(waiting="⏳ 等待执行", queued="📬 已投递", running="🟢 执行中",
+              failed="❌ 执行失败", delivered="✅ 已完成", uncertain="⚠️ 待核对")
+
+
+def split_title(title):
+    for status, label in LABELS.items():
+        prefix = label + " · "
+        if title.startswith(prefix):
+            return status, title[len(prefix):]
+    return None, title
+
+
+def labeled(row, status):
+    return LABELS[status] + " · " + row["title"]
+
+
 def parse(notes):
     header, _, body = notes.partition("\n")
     if (not HEADER.fullmatch(header.rstrip("\r")) or not body.strip() or
@@ -69,24 +85,39 @@ class SQLiteCalendar(CalendarProvider):
     def close(self):
         self.db.close()
 
+    @staticmethod
+    def entry(raw):
+        label, title = split_title(raw["title"])
+        return dict(dict(raw), label=label, title=title, snapshot=raw)
+
     def candidates(self, baseline=False):
         statement = ("SELECT " + calendar_store.COLUMNS +
                      " FROM entries WHERE substr(notes,1,7)='@codex '")
         if baseline:
             for row in self.db.execute(statement):
-                yield "", row
+                yield "", self.entry(row)
             return
         statement += " AND day=? AND completed=0 ORDER BY position"
         for row in self.db.execute(statement, (self.today(),)):
             clock = parse(row["notes"])
             if clock:
-                yield clock, row
+                yield clock, self.entry(row)
 
     def current(self, row):
-        return calendar_store.current(self.db, row)
+        return calendar_store.current(self.db, row["snapshot"])
+
+    def progress(self, row, status):
+        if row["label"] == status:
+            return True
+        fresh = calendar_store.update(self.db, row["snapshot"], labeled(row, status))
+        if not fresh:
+            return False
+        row.update(self.entry(fresh))
+        return True
 
     def deliver(self, row, answer):
-        return calendar_store.deliver(self.db, row, answer)
+        title = labeled(row, "delivered") if row["label"] else row["title"]
+        return bool(calendar_store.update(self.db, row["snapshot"], title, answer))
 
 
 class FolderCalendar(CalendarProvider):

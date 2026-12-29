@@ -8,6 +8,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from calendar_store import create_demo
@@ -39,10 +41,75 @@ def record(state, job, status, answer=None):
                       (job, status, datetime.now().isoformat(timespec="seconds"), answer))
 
 
+def run_work(source, state, args, row, job, prior, prompt):
+    from desktop import Desktop
+
+    def mark(status):
+        if source.progress(row, status):
+            return True
+        record(state, job, "changed")
+        return False
+
+    with Desktop(str(args.work), args.codex) as desktop:
+        if prior:
+            ticket = json.loads(prior[1])
+            if ticket["work"] != str(args.work):
+                raise RuntimeError("Pending task belongs to another Work")
+        else:
+            # Verify the thread exists before committing to a one-shot submission.
+            turns = desktop.turns()
+            if turns and (turns[0]["status"] == "inProgress" or
+                          (not turns[0].get("completedAt") and turns[0].get("startedAt")
+                           and time.time() - turns[0]["startedAt"] < 900)):
+                if not mark("waiting"):
+                    return "changed"
+                record(state, job, "waiting", row["updated_at"])
+                return "busy"
+            ticket = dict(work=str(args.work), token=uuid.uuid4().hex, sent=time.time())
+            record(state, job, "submitting", json.dumps(ticket))
+            try:
+                desktop.submit(ticket["token"], prompt)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                record(state, job, "uncertain")
+                mark("uncertain")
+                raise
+            record(state, job, "queued", json.dumps(ticket))
+            if not mark("queued"):
+                return "changed"
+
+        deadline = time.monotonic() + min(args.timeout, 45 if not prior else 10)
+        while True:
+            status, answer = desktop.observe(ticket["token"])
+            if status == "queued" and time.time() - ticket["sent"] > 900:
+                status = "uncertain"
+            if status == "ready":
+                record(state, job, "ready", answer)
+                return complete(source, state, job, row, answer)
+            if status in ("failed", "uncertain"):
+                record(state, job, status)
+                mark(status)
+                raise RuntimeError("Check the Calendar Agent Work")
+            if row["label"] != status and row["label"] != "running":
+                record(state, job, status if status == "queued" else "work_running",
+                       json.dumps(ticket))
+                if not mark(status):
+                    return "changed"
+            if time.monotonic() >= deadline:
+                return "pending"
+            time.sleep(2)
+
+
+def complete(source, state, job, row, answer):
+    status = "delivered" if source.deliver(row, answer) else "changed"
+    record(state, job, status)
+    return status
+
+
 def process(source, state, args, agent):
     # An interrupted call might have consumed quota; do not silently repeat it
     with state:
         state.execute("UPDATE runs SET status='interrupted' WHERE status='running'")
+        state.execute("UPDATE runs SET status='uncertain' WHERE status='submitting'")
     if args.baseline:
         with state:
             state.executemany("INSERT OR IGNORE INTO runs VALUES(?, 'skipped', datetime('now'), NULL)",
@@ -51,22 +118,48 @@ def process(source, state, args, agent):
 
     tasks = sorted(source.candidates(), key=lambda item: item[0])
     for clock, row in tasks:
-        if not source.due(row, clock):
-            continue
-        if args.background and recently_edited(row):
-            continue
         job = key(row)
         prior = state.execute("SELECT status, answer FROM runs WHERE job=?", (job,)).fetchone()
-        if prior and prior[0] != "ready":
+        own_update = False
+        if prior and prior[0] == "waiting":
+            own_update = row["label"] == "waiting" and prior[1] == row["updated_at"]
+            prior = None
+        pending = prior and prior[0] in ("queued", "work_running")
+        if prior and prior[0] != "ready" and not (args.work and pending):
+            if args.work and prior[0] in ("failed", "uncertain") and row["label"] != prior[0]:
+                source.progress(row, prior[0])
+            continue
+        if not prior and not own_update and args.background and recently_edited(row):
+            continue
+        if not source.due(row, clock):
+            if args.work and not prior and row["label"] != "waiting":
+                if not source.progress(row, "waiting"):
+                    return "changed"
+                record(state, job, "waiting", row["updated_at"])
+                return "pending"
             continue
         if not source.current(row):
             continue
-        if prior:
+        if prior and prior[0] == "ready":
             answer = prior[1]
         else:
-            record(state, job, "running")
             prompt = json.dumps({"date": row["day"], "title": row["title"],
                                  "task": row["notes"].partition("\n")[2]}, ensure_ascii=False)
+            if args.work:
+                shared = Path.home() / ".calendar-agent" / str(args.work)
+                with exclusive(shared) as acquired:
+                    if not acquired:
+                        return "busy"
+                    try:
+                        return run_work(source, state, args, row, job, prior, prompt)
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                        # Preserve queued tickets and ready answers on transient read/write failures.
+                        if not state.execute("SELECT 1 FROM runs WHERE job=? AND status!='waiting'",
+                                             (job,)).fetchone():
+                            record(state, job, "failed")
+                            source.progress(row, "failed")
+                        raise
+            record(state, job, "running")
             try:
                 answer = agent(prompt, args.timeout, args.codex)
             except (OSError, RuntimeError, subprocess.TimeoutExpired, UnicodeError) as error:
@@ -75,9 +168,7 @@ def process(source, state, args, agent):
                                    else type(error).__name__) from error
             record(state, job, "ready", answer)
         # A transient database lock leaves 'ready' for the next tick, without another model call
-        status = "delivered" if source.deliver(row, answer) else "changed"
-        record(state, job, status)
-        return status
+        return complete(source, state, job, row, answer)
     return "idle"
 
 
@@ -152,8 +243,11 @@ def main():
     mode.add_argument("--status", action="store_true", help="recent outcomes, without notes")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--codex", help="absolute path to the Codex CLI executable")
+    parser.add_argument("--work", type=uuid.UUID, help="dedicated local Codex Desktop thread UUID")
     parser.add_argument("--background", action="store_true", help="Windows notifications and log")
     args = parser.parse_args()
+    if args.work and args.folder:
+        parser.error("--work requires --google, --db or --demo")
     if args.setup and not args.google:
         parser.error("--setup requires --google")
     if not 1 <= args.timeout <= 240:
@@ -168,7 +262,7 @@ def main():
         code = 1
     if not args.background:
         print(result)
-    elif result not in ("busy", "idle"):
+    elif result not in ("busy", "idle", "pending"):
         log = Path(__file__).with_name("bridge.log")
         if log.exists() and log.stat().st_size > 512000:
             log.replace(log.with_suffix(".old"))
