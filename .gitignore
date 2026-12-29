@@ -1,0 +1,12 @@
+.env
+.env.*
+*.key
+*.pem
+*.sqlite*
+node_modules/
+.local/
+__pycache__/
+*.log
+*.old
+*.bridge/
+*.zip
